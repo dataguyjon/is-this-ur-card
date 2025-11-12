@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Is this Ur Card?</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 0; padding: 16px; }
+    .card { max-width: 640px; margin: 0 auto; padding: 16px; border-radius: 16px; box-shadow: 0 6px 24px rgba(0,0,0,.12); }
+    h1 { font-size: 1.2rem; margin: 0 0 12px; }
+    input, button, select { font-size: 1rem; padding: 12px; border-radius: 12px; border: 1px solid #ccc; width: 100%; box-sizing: border-box; }
+    button { border: none; cursor: pointer; margin-top: 8px; }
+    .row { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+    .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+    .ok { background: #17a34a; color: white; }
+    .warn { background: #d97706; color: white; }
+    .muted { opacity: .7; font-size: .95rem; }
+    .status { margin-top: 8px; }
+    .flash { animation: flash .2s ease-in-out 2; }
+    @keyframes flash { 50% { background: #fff176; } }
+    .pill { display:inline-block; padding: 4px 10px; border-radius: 999px; background:#e5e7eb; margin-left: 8px; font-size:.85rem; }
+    .group { margin-top: 12px; }
+    label { display:block; margin-bottom: 6px; font-weight: 600; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  </style>
+</head>
+<body>
+  <div class="card" id="app">
+    <h1>is this ur card? <span class="pill">Roomed</span></h1>
+    <div class="muted">Open on two phones. Join the same room. Pick the suit and card value, then send.</div>
+
+    <div class="row" style="margin-top:12px">
+      <input id="room" placeholder="Room code (e.g., party123)" />
+      <button id="joinBtn" class="ok">Join</button>
+    </div>
+
+    <div class="group">
+      <label for="colorSel">Suit</label>
+      <select id="colorSel">
+        <option value="" selected disabled>— choose —</option>
+        <option value="spades">Spades</option>
+        <option value="hearts">Hearts</option>
+        <option value="clubs">Clubs</option>
+        <option value="diamonds">Diamonds</option>
+      </select>
+    </div>
+
+    <div class="group">
+    <label for="numberSel">Card Value</label>
+    <select id="numberSel">
+        <option value="" selected disabled>— choose —</option>
+        <option value="1">Ace</option>
+        <option value="2">2</option>
+        <option value="3">3</option>
+        <option value="4">4</option>
+        <option value="5">5</option>
+        <option value="6">6</option>
+        <option value="7">7</option>
+        <option value="8">8</option>
+        <option value="9">9</option>
+        <option value="10">10</option>
+        <option value="11">Jack</option>
+        <option value="12">Queen</option>
+        <option value="13">King</option>
+    </select>
+    </div>
+
+    <div class="row2">
+      <button id="sendBtn" class="ok" disabled>📡 Send to Room</button>
+      <!-- <button id="testLocalBtn" class="warn" disabled>📳 Test My Device</button> -->
+    </div>
+
+    <div class="status muted" id="status">Not joined.</div>
+
+    <div class="group muted" style="font-size:.92rem">
+      Vibrate Pattern:<br><br>
+      Suit Buzzes:<br>
+      Spades=1<br>
+      Hearts=2<br>
+      Clubs=3<br>
+      Diamonds=4<br><br>
+      Card Value Buzzes: <br>
+      Ace = 1<br>
+      2-9 = 2-9<br>
+      10 = long buzz<br>
+      J = long buzz + 1 short buzz<br>
+      Q = long buzz + 2 short buzz<br>
+      K = long buzz + 3 short buzz<br><br>
+    
+      Short ≈ 150ms, Long ≈ 600ms.
+    </div>
+  </div>
+
+  <script type="module">
+    // ===== Firebase (v9+ modular) =====
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js";
+    import {
+      getDatabase, ref, onValue, set, update, serverTimestamp
+    } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-database.js";
+
+    // 1) PASTE YOUR CONFIG HERE (from Firebase Console)
+        const firebaseConfig = {
+        apiKey: "AIzaSyCMMNG75nM24-GYQ3Y1TIOuqVj2ZjLqK10",
+        authDomain: "is-this-ur-card.firebaseapp.com",
+        databaseURL: "https://is-this-ur-card-default-rtdb.firebaseio.com",
+        projectId: "is-this-ur-card",
+        storageBucket: "is-this-ur-card.firebasestorage.app",
+        messagingSenderId: "928502675095",
+        appId: "1:928502675095:web:5e60d183b26d74fc365bd2"
+    };
+    const app = initializeApp(firebaseConfig);
+    const db = getDatabase(app);
+
+    // ===== UI refs =====
+    const roomInput = document.getElementById("room");
+    const joinBtn = document.getElementById("joinBtn");
+    const statusEl = document.getElementById("status");
+    const sendBtn = document.getElementById("sendBtn");
+    const card = document.getElementById("app");
+    const colorSel = document.getElementById("colorSel");
+    const numberSel = document.getElementById("numberSel");
+
+    const clientId = crypto.randomUUID().slice(0, 8);
+    let joinedRoom = null;
+    let unsub = null;
+
+    // ===== Haptics helpers =====
+    // Short and long durations + pauses
+    const SHORT = 150;
+    const LONG = 600;
+    const GAP = 120;       // pause between short pulses
+    const LONG_GAP = 180;  // pause after long pulse
+
+// ===== Configurable repeat count =====
+const REPEAT_COUNT = 3; // <-- change this to repeat more or fewer times
+
+// ===== Updated pattern builder =====
+function buildPattern(suit, card_value) {
+  const suitMap = { spades: 1, hearts: 2, clubs: 3, diamonds: 4 };
+  const baseShorts = suitMap[suit] ?? 0;
+
+  const pattern = [];
+
+  const SHORT = 150;
+  const LONG = 600;
+  const GAP = 120;
+  const LONG_GAP = 180;
+  const SUIT_TO_VALUE_GAP = 250; // 1/4 second pause between suit & value
+  const REPEAT_GAP = 500;          // pause between entire pattern repeats
+
+  const addShorts = (n) => {
+    for (let i = 0; i < n; i++) pattern.push(SHORT, GAP);
+    if (n > 0) pattern.pop();
+  };
+  const addLong = () => pattern.push(LONG);
+
+  const buildOnce = () => {
+    const seq = [];
+    const addShortsToSeq = (n) => {
+      for (let i = 0; i < n; i++) seq.push(SHORT, GAP);
+      if (n > 0) seq.pop();
+    };
+    const addLongToSeq = () => seq.push(LONG);
+
+    // suit section
+    addShortsToSeq(baseShorts);
+
+    // pause between sections
+    if (baseShorts > 0) seq.push(SUIT_TO_VALUE_GAP);
+
+    // card value section
+    const n = Number(card_value);
+    if (n >= 1 && n <= 9) addShortsToSeq(n);
+    else if (n === 10) addLongToSeq();
+    else if (n >= 11 && n <= 15) {
+      addLongToSeq();
+      seq.push(LONG_GAP);
+      addShortsToSeq(n - 10);
+    }
+
+    return seq;
+  };
+
+  const single = buildOnce();
+
+  // repeat pattern REPEAT_COUNT times with REPEAT_GAP in between
+  for (let i = 0; i < REPEAT_COUNT; i++) {
+    if (i > 0) pattern.push(REPEAT_GAP);
+    pattern.push(...single);
+  }
+
+  return pattern;
+}
+
+
+    function tryVibratePattern(pattern) {
+      if ("vibrate" in navigator && pattern.length) {
+        // navigator.vibrate accepts a number or array
+        return navigator.vibrate(pattern);
+      }
+      return false;
+    }
+
+    // iOS fallback: emulate with beeps + flashes according to pattern timing
+    let audioCtx;
+    function beep(duration = 150, freq = 880) {
+      try {
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const o = audioCtx.createOscillator();
+        const g = audioCtx.createGain();
+        o.connect(g); g.connect(audioCtx.destination);
+        o.type = "sine"; o.frequency.value = freq;
+        const now = audioCtx.currentTime;
+        g.gain.setValueAtTime(0.0001, now);
+        g.gain.exponentialRampToValueAtTime(0.2, now + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + duration/1000);
+        o.start(now);
+        o.stop(now + duration/1000 + 0.02);
+      } catch {}
+    }
+
+    function flash() {
+      card.classList.remove("flash");
+      void card.offsetWidth; // restart animation
+      card.classList.add("flash");
+    }
+
+    function playFallbackPattern(pattern) {
+      // pattern is [on, off, on, off...], we beep during "on"
+      let t = 0;
+      for (let i = 0; i < pattern.length; i++) {
+        const dur = pattern[i];
+        if (i % 2 === 0) {
+          // on segment
+          setTimeout(() => { beep(Math.min(dur, 300)); flash(); }, t);
+        }
+        t += dur;
+      }
+    }
+
+    function reactPattern(pattern) {
+      const ok = tryVibratePattern(pattern);
+      if (!ok) playFallbackPattern(pattern);
+    }
+
+    // ===== Join / listen =====
+    function updateSendEnabled() {
+      sendBtn.disabled = !(joinedRoom && colorSel.value && numberSel.value);
+    }
+
+    colorSel.addEventListener("change", updateSendEnabled);
+    numberSel.addEventListener("change", updateSendEnabled);
+
+    joinBtn.addEventListener("click", async () => {
+      const room = (roomInput.value || "").trim();
+      if (!room) { statusEl.textContent = "Enter a room code first."; return; }
+      joinedRoom = room.toLowerCase();
+      statusEl.textContent = `Joined room "${joinedRoom}". Your id: ${clientId}`;
+      updateSendEnabled();
+
+      await update(ref(db, `rooms/${joinedRoom}/presence/${clientId}`), {
+        online: true, ts: serverTimestamp()
+      });
+
+      // Listen for commands: a single "trigger" node
+      if (unsub) unsub();
+      const triggerRef = ref(db, `rooms/${joinedRoom}/trigger`);
+      const off = onValue(triggerRef, async (snap) => {
+        const data = snap.val();
+        if (!data) return;
+        const { fire, from, pattern } = data;
+        if (fire === true && from !== clientId) {
+          reactPattern(Array.isArray(pattern) ? pattern : []);
+          // reset
+          await set(triggerRef, { fire: false, from, pattern, ts: serverTimestamp() });
+        }
+      });
+      unsub = () => off();
+    });
+
+    // ===== Buttons =====
+    sendBtn.addEventListener("click", async () => {
+      if (!joinedRoom) { statusEl.textContent = "Join a room first."; return; }
+      if (!colorSel.value || !numberSel.value) { statusEl.textContent = "Pick a suit and a card value."; return; }
+
+      const pattern = buildPattern(colorSel.value, numberSel.value);
+      await set(ref(db, `rooms/${joinedRoom}/trigger`), {
+        fire: true,
+        from: clientId,
+        suit: colorSel.value,
+        card_value: Number(numberSel.value),
+        pattern,
+        ts: serverTimestamp()
+      });
+      statusEl.textContent = `Sent: ${colorSel.value} + ${numberSel.value} → ${pattern.join(",")} ms`;
+    });
+
+    addEventListener("beforeunload", () => {
+      if (joinedRoom) {
+        update(ref(db, `rooms/${joinedRoom}/presence/${clientId}`), { online: false, ts: serverTimestamp() });
+      }
+    });
+  </script>
+</body>
+</html>
